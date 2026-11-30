@@ -50,6 +50,7 @@ func main() {
 	dry := flag.Bool("dry-run", false, "только показать команды, ничего не нажимать")
 	skipStart := flag.Bool("start", false, "не ждать Enter перед частью 1")
 	verbose := flag.Bool("v", false, "подробный лог")
+	jumpKeyFlag := flag.String("jumpkey", "", "переопределить клавишу прыжка (например d)")
 	flag.Parse()
 
 	if *channel == "" || *scriptPath == "" {
@@ -136,6 +137,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, "настройки:", err)
 		os.Exit(1)
 	}
+	if *jumpKeyFlag != "" {
+		r.jumpKey = *jumpKeyFlag
+	}
 	fmt.Printf("Прыжок: %s, джиттер %d–%d мс, после прыжка %d–%d мс\n",
 		r.jumpKey, r.jitterMin.Milliseconds(), r.jitterMax.Milliseconds(),
 		r.pauseMin.Milliseconds(), r.pauseMax.Milliseconds())
@@ -155,7 +159,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if !*dry && !waitEnter("Пауза. Нажмите Enter для продолжения…") {
+	if len(part2) > 0 && !*dry && !waitEnter("Пауза. Нажмите Enter для продолжения…") {
 		fmt.Fprintln(os.Stderr, "нет ввода с клавиатуры — часть 2 не запускаю.")
 		os.Exit(1)
 	}
