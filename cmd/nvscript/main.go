@@ -236,6 +236,8 @@ func parseLine(num int, raw string) line {
 		return line{num: num, kind: "say", arg: []string{rest}, raw: raw}
 	case "key", "keystroke", "клавиша", "нажать":
 		return line{num: num, kind: "key", arg: []string{strings.Join(args, "")}, raw: raw}
+	case "step", "шаг", "шаги":
+		return line{num: num, kind: "step", arg: args, raw: raw}
 	case "jump", "прыжок":
 		return line{num: num, kind: "jump", arg: args, raw: raw}
 	case "turn", "поворот":
@@ -261,8 +263,8 @@ func printDry(lines []line) {
 		extra := ""
 		switch l.kind {
 		case "jump":
-			if spec, err := parseJumpSpec(l.arg); err == nil {
-				extra = fmt.Sprintf("  → %d↑ %d↓ %d← %d→", spec.f, spec.b, spec.l, spec.rr)
+			if taps, err := parseJumpSpec(l.arg); err == nil {
+				extra = "  → " + describeTaps(taps)
 			} else {
 				extra = "  → ОШИБКА: " + err.Error()
 			}
@@ -381,6 +383,18 @@ func (r *runner) run(lines []line) error {
 			r.sleepJitter()
 		case "say":
 			r.c.SendSpeech(l.arg[0])
+		case "step":
+			n := 1
+			if len(l.arg) > 0 {
+				if v, err := strconv.Atoi(l.arg[0]); err == nil && v > 0 {
+					n = v
+				}
+			}
+			for i := 0; i < n; i++ {
+				r.press("upArrow")
+				time.Sleep(r.d(400*time.Millisecond, 700*time.Millisecond))
+			}
+			r.sleepJitter()
 		case "jump":
 			if err := r.jump(l.arg); err != nil {
 				return l.err(err)
@@ -414,94 +428,80 @@ func (r *runner) press(k string) {
 
 // ---------------------------------------------------------------- прыжок ----
 
-type jumpSpec struct{ f, b, l, rr int }
+type tap struct {
+	key   string
+	count int
+}
 
-func (s jumpSpec) empty() bool { return s.f+s.b+s.l+s.rr == 0 }
-
-func parseJumpSpec(args []string) (jumpSpec, error) {
-	var s jumpSpec
+// parseJumpSpec понимает "2l 1f", "3f2l", "ffll", "2 влево 1 вперёд".
+// Порядок нажатий сохраняется как в тексте скрипта.
+func parseJumpSpec(args []string) ([]tap, error) {
 	joined := strings.ToLower(strings.Join(args, ""))
 	joined = strings.NewReplacer(
 		"вперёд", "f", "вперед", "f", "назад", "b", "влево", "l", "вправо", "r",
 		"forward", "f", "back", "b", "left", "l", "right", "r", "up", "f", "down", "b",
 	).Replace(joined)
 
+	keys := map[rune]string{'f': "upArrow", 'b': "downArrow", 'l': "leftArrow", 'r': "rightArrow"}
+	var taps []tap
 	count, haveCount := 0, false
 	for _, ch := range joined {
 		switch {
 		case ch >= '0' && ch <= '9':
 			count = count*10 + int(ch-'0')
 			haveCount = true
-		case ch == 'f' || ch == 'b' || ch == 'l' || ch == 'r':
+		case keys[ch] != "":
 			n := 1
 			if haveCount {
 				n = count
 			}
-			switch ch {
-			case 'f':
-				s.f += n
-			case 'b':
-				s.b += n
-			case 'l':
-				s.l += n
-			case 'r':
-				s.rr += n
-			}
+			taps = append(taps, tap{key: keys[ch], count: n})
 			count, haveCount = 0, false
 		case ch == ',' || ch == '+' || ch == ' ':
 		default:
-			return s, fmt.Errorf("не понимаю %q", string(ch))
+			return nil, fmt.Errorf("не понимаю %q", string(ch))
 		}
 	}
-	if s.empty() {
-		return s, fmt.Errorf("пустой прыжок")
+	if len(taps) == 0 {
+		return nil, fmt.Errorf("пустой прыжок")
 	}
-	return s, nil
+	return taps, nil
 }
 
 func (r *runner) jump(args []string) error {
-	s, err := parseJumpSpec(args)
+	taps, err := parseJumpSpec(args)
 	if err != nil {
 		return err
 	}
 	start := time.Now()
 	if r.verbose {
-		fmt.Printf("  · прыжок: %d↑ %d↓ %d← %d→\n", s.f, s.b, s.l, s.rr)
+		fmt.Printf("  · прыжок: %s\n", describeTaps(taps))
 	}
 
 	r.c.SendKeystroke(r.jumpKey)
 	time.Sleep(r.d(100*time.Millisecond, 200*time.Millisecond))
 	r.sleepJitter()
 
-	var taps []string
-	for i := 0; i < s.f; i++ {
-		taps = append(taps, "upArrow")
+	total := 0
+	for _, t := range taps {
+		total += t.count
 	}
-	for i := 0; i < s.b; i++ {
-		taps = append(taps, "downArrow")
-	}
-	for i := 0; i < s.l; i++ {
-		taps = append(taps, "leftArrow")
-	}
-	for i := 0; i < s.rr; i++ {
-		taps = append(taps, "rightArrow")
-	}
-
-	// укладываемся в ~900 мс от начала прыжка
 	left := 900*time.Millisecond - time.Since(start) - 100*time.Millisecond
 	if left <= 0 {
 		left = 300 * time.Millisecond
 	}
-	gap := left / time.Duration(len(taps)+1)
+	gap := left / time.Duration(total+1)
 	if gap < r.tapMin {
 		gap = r.tapMin
 	}
 	if gap > r.tapMax {
 		gap = r.tapMax
 	}
-	for _, k := range taps {
-		r.c.SendKeystroke(k)
-		time.Sleep(r.d(gap/2, gap))
+	for _, t := range taps {
+		for i := 0; i < t.count; i++ {
+			r.c.SendKeystroke(t.key)
+			time.Sleep(r.d(gap/2, gap))
+		}
 	}
 	if r.verbose {
 		fmt.Printf("  · прыжок занял %d мс\n", time.Since(start).Milliseconds())
@@ -509,6 +509,15 @@ func (r *runner) jump(args []string) error {
 
 	time.Sleep(r.d(r.pauseMin, r.pauseMax))
 	return nil
+}
+
+func describeTaps(taps []tap) string {
+	names := map[string]string{"upArrow": "↑", "downArrow": "↓", "leftArrow": "←", "rightArrow": "→"}
+	var b strings.Builder
+	for _, t := range taps {
+		fmt.Fprintf(&b, "%d%s ", t.count, names[t.key])
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // ---------------------------------------------------------------- компас ----
@@ -597,7 +606,7 @@ func (r *runner) turn(args []string) error {
 	if err != nil {
 		return fmt.Errorf("градусы: %w", err)
 	}
-	return r.turnBy(dir*deg)
+	return r.turnBy(dir * deg)
 }
 
 func (r *runner) face(args []string) error {
