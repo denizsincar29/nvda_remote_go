@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Маршрут прыжков</title>
+<style>
+  body { font-family: system-ui, sans-serif; font-size: 18px; margin: 1.5rem auto; max-width: 46rem; padding: 0 1rem; color: #111; background: #fff; }
+  h1 { font-size: 1.4rem; }
+  button { font-size: 1.15rem; padding: .7rem 1.2rem; margin: .3rem .4rem .3rem 0; border-radius: .5rem; border: 2px solid #333; background: #f4f4f4; cursor: pointer; }
+  button.primary { background: #1b5e20; color: #fff; border-color: #1b5e20; }
+  button.danger { background: #7f1d1d; color: #fff; border-color: #7f1d1d; }
+  #status { font-size: 1.15rem; padding: .8rem; border: 2px solid #333; border-radius: .5rem; min-height: 3rem; }
+  #step { color: #333; font-family: ui-monospace, monospace; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: .3rem 1rem; }
+  dt { font-weight: 600; }
+  @media (prefers-color-scheme: dark) {
+    body { color: #eee; background: #121212; }
+    button { background: #222; color: #eee; border-color: #bbb; }
+    #status { border-color: #bbb; }
+    #step { color: #ccc; }
+  }
+</style>
+</head>
+<body>
+<h1>Маршрут прыжков</h1>
+
+<p id="status" role="status" aria-live="polite">Загрузка…</p>
+<p id="step" aria-live="off"></p>
+
+<p>
+  <button class="primary" id="connect" type="button">Подключиться</button>
+  <button class="primary" id="start" type="button">Старт</button>
+  <button class="danger" id="stop" type="button">Стоп</button>
+</p>
+
+<dl>
+  <dt>Ключ</dt><dd id="channel">—</dd>
+  <dt>Окно игры</dt><dd id="window">—</dd>
+  <dt>Маршрут</dt><dd id="script">—</dd>
+  <dt>Клиенты</dt><dd id="clients">—</dd>
+</dl>
+
+<script>
+let last = "";
+
+function say(text) {
+  const el = document.getElementById("status");
+  if (el.textContent !== text) el.textContent = text;
+}
+
+async function refresh() {
+  try {
+    const r = await fetch("/api/status", { cache: "no-store" });
+    const s = await r.json();
+    say(s.status || s.state);
+    document.getElementById("step").textContent = s.step ? "Сейчас: " + s.step : "";
+    document.getElementById("channel").textContent = s.channel;
+    document.getElementById("window").textContent = s.window;
+    document.getElementById("script").textContent = s.script;
+    document.getElementById("clients").textContent = (s.clients && s.clients.length)
+      ? s.clients.map(c => (c.kind === "slave" ? "NVDA (slave)" : "мастер") + " #" + c.id).join(", ")
+      : "никого";
+  } catch (e) {
+    say("Нет связи с программой. Она запущена?");
+  }
+}
+
+document.getElementById("connect").addEventListener("click", () => {
+  window.location.href = "/api/connect";
+});
+
+document.getElementById("start").addEventListener("click", async () => {
+  say("Проверяю подключение…");
+  const r = await fetch("/api/start", { method: "POST" });
+  if (!r.ok) say(await r.text());
+  refresh();
+});
+
+document.getElementById("stop").addEventListener("click", async () => {
+  await fetch("/api/stop", { method: "POST" });
+  refresh();
+});
+
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>
