@@ -50,6 +50,7 @@ func main() {
 	dry := flag.Bool("dry-run", false, "только показать команды, ничего не нажимать")
 	skipStart := flag.Bool("start", false, "не ждать Enter перед частью 1")
 	verbose := flag.Bool("v", false, "подробный лог")
+	offline := flag.Bool("offline", false, "только разобрать скрипт и выйти, без подключения")
 	jumpKeyFlag := flag.String("jumpkey", "", "переопределить клавишу прыжка (например d)")
 	flag.Parse()
 
@@ -69,6 +70,25 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "скрипт:", err)
 		os.Exit(1)
+	}
+
+	if *offline {
+		tmp := newRunner(nil, nil, *verbose)
+		if err := tmp.loadSettings(part1); err != nil {
+			fmt.Fprintln(os.Stderr, "настройки:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("Прыжок: %s, старт %d–%d мс, стрелки %d–%d мс, после прыжка %d–%d мс\n",
+			tmp.jumpKey, tmp.startMin.Milliseconds(), tmp.startMax.Milliseconds(),
+			tmp.tapMin.Milliseconds(), tmp.tapMax.Milliseconds(),
+			tmp.pauseMin.Milliseconds(), tmp.pauseMax.Milliseconds())
+		fmt.Printf("— часть 1 (%d команд) —\n", len(part1))
+		printDry(part1)
+		if len(part2) > 0 {
+			fmt.Printf("— часть 2 (%d команд) —\n", len(part2))
+			printDry(part2)
+		}
+		return
 	}
 
 	client, err := nvda.NewClient(*host, *port, *channel, "master", logger)
@@ -254,6 +274,8 @@ func parseLine(num int, raw string) line {
 		return line{num: num, kind: "jumpkey", arg: args, raw: raw}
 	case "jitter", "джиттер":
 		return line{num: num, kind: "jitter", arg: args, raw: raw}
+	case "jumpstart":
+		return line{num: num, kind: "jumpstart", arg: args, raw: raw}
 	case "jumptap":
 		return line{num: num, kind: "jumptap", arg: args, raw: raw}
 	case "jumppause":
@@ -272,7 +294,7 @@ func printDry(lines []line) {
 			} else {
 				extra = "  → ОШИБКА: " + err.Error()
 			}
-		case "wait", "jitter", "jumptap", "jumppause":
+		case "wait", "jitter", "jumptap", "jumppause", "jumpstart":
 			if a, b, err := parseRange(l.arg); err == nil {
 				extra = fmt.Sprintf("  → %d–%d мс", a.Milliseconds(), b.Milliseconds())
 			} else {
@@ -298,6 +320,7 @@ type runner struct {
 
 	jumpKey              string
 	jitterMin, jitterMax time.Duration
+	startMin, startMax   time.Duration
 	tapMin, tapMax       time.Duration
 	pauseMin, pauseMax   time.Duration
 
@@ -309,7 +332,8 @@ func newRunner(c *nvda.NVDARemoteClient, speech <-chan string, verbose bool) *ru
 		c: c, speech: speech, verbose: verbose,
 		jumpKey:   "ctrl+space",
 		jitterMin: 100 * time.Millisecond, jitterMax: 200 * time.Millisecond,
-		tapMin: 40 * time.Millisecond, tapMax: 90 * time.Millisecond,
+		startMin: 100 * time.Millisecond, startMax: 200 * time.Millisecond,
+		tapMin: 25 * time.Millisecond, tapMax: 60 * time.Millisecond,
 		pauseMin: 1000 * time.Millisecond, pauseMax: 2000 * time.Millisecond,
 	}
 }
@@ -344,6 +368,12 @@ func (r *runner) applySetting(l line) error {
 			return l.err(err)
 		}
 		r.jitterMin, r.jitterMax = a, b
+	case "jumpstart":
+		a, b, err := parseRange(l.arg)
+		if err != nil {
+			return l.err(err)
+		}
+		r.startMin, r.startMax = a, b
 	case "jumptap":
 		a, b, err := parseRange(l.arg)
 		if err != nil {
@@ -483,14 +513,14 @@ func (r *runner) jump(args []string) error {
 	}
 
 	r.c.SendKeystroke(r.jumpKey)
-	time.Sleep(r.d(100*time.Millisecond, 200*time.Millisecond))
-	r.sleepJitter()
+	startDelay := r.d(r.startMin, r.startMax)
+	time.Sleep(startDelay)
 
 	total := 0
 	for _, t := range taps {
 		total += t.count
 	}
-	left := 900*time.Millisecond - time.Since(start) - 100*time.Millisecond
+	left := 700*time.Millisecond - time.Since(start) - 50*time.Millisecond
 	if left <= 0 {
 		left = 300 * time.Millisecond
 	}
@@ -508,7 +538,8 @@ func (r *runner) jump(args []string) error {
 		}
 	}
 	if r.verbose {
-		fmt.Printf("  · прыжок занял %d мс\n", time.Since(start).Milliseconds())
+		fmt.Printf("  · прыжок: нажал, +%d мс до первой стрелки, всего %d мс\n",
+			startDelay.Milliseconds(), time.Since(start).Milliseconds())
 	}
 
 	time.Sleep(r.d(r.pauseMin, r.pauseMax))
