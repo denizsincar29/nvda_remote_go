@@ -78,8 +78,9 @@ func main() {
 			fmt.Fprintln(os.Stderr, "настройки:", err)
 			os.Exit(1)
 		}
-		fmt.Printf("Прыжок: %s, старт %d–%d мс, стрелки %d–%d мс, после прыжка %d–%d мс\n",
-			tmp.jumpKey, tmp.startMin.Milliseconds(), tmp.startMax.Milliseconds(),
+		fmt.Printf("Прыжок: %s, удержание %d–%d мс, старт %d–%d мс, стрелки %d–%d мс, после прыжка %d–%d мс\n",
+			tmp.jumpKey, tmp.holdMin.Milliseconds(), tmp.holdMax.Milliseconds(),
+			tmp.startMin.Milliseconds(), tmp.startMax.Milliseconds(),
 			tmp.tapMin.Milliseconds(), tmp.tapMax.Milliseconds(),
 			tmp.pauseMin.Milliseconds(), tmp.pauseMax.Milliseconds())
 		fmt.Printf("— часть 1 (%d команд) —\n", len(part1))
@@ -160,8 +161,10 @@ func main() {
 	if *jumpKeyFlag != "" {
 		r.jumpKey = *jumpKeyFlag
 	}
-	fmt.Printf("Прыжок: %s, джиттер %d–%d мс, после прыжка %d–%d мс\n",
-		r.jumpKey, r.jitterMin.Milliseconds(), r.jitterMax.Milliseconds(),
+	fmt.Printf("Прыжок: %s | удержание %d–%d мс | старт стрелок %d–%d мс | стрелки %d–%d мс | пауза %d–%d мс\n",
+		r.jumpKey, r.holdMin.Milliseconds(), r.holdMax.Milliseconds(),
+		r.startMin.Milliseconds(), r.startMax.Milliseconds(),
+		r.tapMin.Milliseconds(), r.tapMax.Milliseconds(),
 		r.pauseMin.Milliseconds(), r.pauseMax.Milliseconds())
 
 	if !*skipStart && !*dry {
@@ -276,6 +279,8 @@ func parseLine(num int, raw string) line {
 		return line{num: num, kind: "jitter", arg: args, raw: raw}
 	case "jumpstart":
 		return line{num: num, kind: "jumpstart", arg: args, raw: raw}
+	case "hold", "удержание":
+		return line{num: num, kind: "hold", arg: args, raw: raw}
 	case "jumptap":
 		return line{num: num, kind: "jumptap", arg: args, raw: raw}
 	case "jumppause":
@@ -320,6 +325,7 @@ type runner struct {
 
 	jumpKey              string
 	jitterMin, jitterMax time.Duration
+	holdMin, holdMax     time.Duration
 	startMin, startMax   time.Duration
 	tapMin, tapMax       time.Duration
 	pauseMin, pauseMax   time.Duration
@@ -332,6 +338,7 @@ func newRunner(c *nvda.NVDARemoteClient, speech <-chan string, verbose bool) *ru
 		c: c, speech: speech, verbose: verbose,
 		jumpKey:   "ctrl+space",
 		jitterMin: 100 * time.Millisecond, jitterMax: 200 * time.Millisecond,
+		holdMin: 50 * time.Millisecond, holdMax: 50 * time.Millisecond,
 		startMin: 100 * time.Millisecond, startMax: 200 * time.Millisecond,
 		tapMin: 25 * time.Millisecond, tapMax: 60 * time.Millisecond,
 		pauseMin: 1000 * time.Millisecond, pauseMax: 2000 * time.Millisecond,
@@ -368,6 +375,12 @@ func (r *runner) applySetting(l line) error {
 			return l.err(err)
 		}
 		r.jitterMin, r.jitterMax = a, b
+	case "hold":
+		a, b, err := parseRange(l.arg)
+		if err != nil {
+			return l.err(err)
+		}
+		r.holdMin, r.holdMax = a, b
 	case "jumpstart":
 		a, b, err := parseRange(l.arg)
 		if err != nil {
@@ -410,7 +423,7 @@ func (r *runner) run(lines []line) error {
 			if len(l.arg) == 0 || l.arg[0] == "" {
 				continue
 			}
-			r.press(l.arg[0])
+			r.pressHold(l.arg[0], r.d(r.holdMin, r.holdMax))
 			r.sleepJitter()
 		case "type":
 			r.c.TypeString(l.arg[0], 60)
@@ -425,7 +438,7 @@ func (r *runner) run(lines []line) error {
 				}
 			}
 			for i := 0; i < n; i++ {
-				r.press("upArrow")
+				r.pressHold("upArrow", r.d(r.holdMin, r.holdMax))
 				time.Sleep(r.d(400*time.Millisecond, 700*time.Millisecond))
 			}
 			r.sleepJitter()
@@ -451,6 +464,21 @@ func (r *runner) run(lines []line) error {
 		}
 	}
 	return nil
+}
+
+// pressHold нажимает клавишу и держит её hold миллисекунд (библиотека жёстко
+// держит 50 мс — для игры это может быть слишком коротко).
+func (r *runner) pressHold(k string, hold time.Duration) {
+	if r.verbose {
+		fmt.Printf("  · %s (держу %d мс)\n", k, hold.Milliseconds())
+	}
+	if strings.Contains(k, "+") {
+		r.c.SendKeystroke(k)
+		return
+	}
+	r.c.SendKey(k, true)
+	time.Sleep(hold)
+	r.c.SendKey(k, false)
 }
 
 func (r *runner) press(k string) {
@@ -512,7 +540,7 @@ func (r *runner) jump(args []string) error {
 		fmt.Printf("  · прыжок: %s\n", describeTaps(taps))
 	}
 
-	r.c.SendKeystroke(r.jumpKey)
+	r.pressHold(r.jumpKey, r.d(r.holdMin, r.holdMax))
 	startDelay := r.d(r.startMin, r.startMax)
 	time.Sleep(startDelay)
 
@@ -533,7 +561,7 @@ func (r *runner) jump(args []string) error {
 	}
 	for _, t := range taps {
 		for i := 0; i < t.count; i++ {
-			r.c.SendKeystroke(t.key)
+			r.pressHold(t.key, r.d(r.holdMin, r.holdMax))
 			time.Sleep(r.d(gap/2, gap))
 		}
 	}
